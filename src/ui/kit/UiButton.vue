@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { vClassToggle } from '../rail/classToggle.js';
 
 // Core's button and its attribute contract: the button is always the root,
@@ -59,22 +59,25 @@ const props = defineProps({
 const emit = defineEmits(['click']);
 
 // A pressedClass that changes keeps its old name, switched off, so the class
-// leaves the button with it.
-const pressedClasses = computed((previous) => {
+// leaves the button with it. `computed` passes no previous value to its getter,
+// so the last name is remembered here: the getter emits it as false and then
+// records the current one for the next change. Toggling through `classList`
+// preserves classes other code adds to the button (a voice highlight).
+const previousPressedClass = ref();
+const pressedClasses = computed(() => {
   const on = Boolean(props.pressed);
   const classes = { 'ui-button--pressed': on };
-  for (const name of Object.keys(previous || {}))
-    if (name !== 'ui-button--pressed') classes[name] = false;
+  const previous = previousPressedClass.value;
+  if (previous) classes[previous] = false;
   if (props.pressedClass) classes[props.pressedClass] = on;
+  previousPressedClass.value = props.pressedClass;
   return classes;
 });
-// Server-rendered markup carries the pressed classes in its class attribute.
-const vPressedClasses = {
-  ...vClassToggle,
-  getSSRProps: ({ value }) => ({
-    class: Object.keys(value).filter((name) => value[name]),
-  }),
-};
+// The same `classList` toggle as `v-class-toggle`. A client SPA has no
+// server-rendered markup to carry the classes, and a `getSSRProps` hook would
+// run when Vue DevTools re-renders with no current instance, throwing and
+// aborting that render pass.
+const vPressedClasses = vClassToggle;
 </script>
 
 <template>
