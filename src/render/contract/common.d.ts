@@ -187,6 +187,8 @@ export type Capability =
   | 'pointVisibility'
   /** Outward user zooms that keep the Earth framed (`controls.keepEarthFramed`). */
   | 'keepEarthFramed'
+  /** Explore-mode north-up heading lock on user gestures (`controls.northLocked`). */
+  | 'northLock'
   /** Height sampling against tiles and terrain. */
   | 'sampleHeight'
   /** Ray casts against tiles and terrain. */
@@ -217,6 +219,8 @@ export type Capability =
   | 'lineTimeWindow'
   /** Lines drawn as several runs, not joined across their breaks (`LineItem.breaks`). */
   | 'lineBreaks'
+  /** Shape and line sets that say when their latest write is drawn (`DrawnSet.on('drawn')`). */
+  | 'setDrawn'
   /** Screen-space clustering of icons. */
   | 'cluster'
   /** Post-processing styles. */

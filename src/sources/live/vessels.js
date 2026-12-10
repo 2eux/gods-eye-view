@@ -1,4 +1,5 @@
 import { coordinates, epoch, finite, LiveSourceError } from './contract.js';
+import { KNOT_MPS } from '../../data/units.js';
 
 /** An MMSI is up to ten digits (AIS carries it in 30 bits); anything else a
  * row names it is not one. */
@@ -21,10 +22,17 @@ function defaultVesselId(row) {
   return String(row?.mmsi || row?.input_identifier || '');
 }
 
+/** AIS Message 9 unavailable-altitude sentinel (ITU-R M.1371-5: 4095 m; 4094 = 4094 m or higher). */
+const AIS_ALTITUDE_UNAVAILABLE_M = 4095;
+
 /** The altitude fields of a row: its own when it reports one, else the sea surface. */
 function observationAltitude(row) {
   const altitudeM = finite(row?.altitude);
-  if (altitudeM === null || altitudeM < 0)
+  if (
+    altitudeM === null ||
+    altitudeM < 0 ||
+    altitudeM >= AIS_ALTITUDE_UNAVAILABLE_M
+  )
     return { altitudeM: null, altitudeDatum: 'sea-surface' };
   return {
     altitudeM,
@@ -63,7 +71,7 @@ export function normalizeVesselObservation(row, reference = null, id = null) {
     // Hull length and beam (metres) when the source reports them.
     lengthM: positive(row.length),
     beamM: positive(row.beam),
-    speedMps: speedKts == null ? null : speedKts * 0.514444,
+    speedMps: speedKts == null ? null : speedKts * KNOT_MPS,
     courseDeg: finite(row.course),
     headingDeg: finite(row.heading),
     observedAtMs:
@@ -75,6 +83,8 @@ export function normalizeVesselObservation(row, reference = null, id = null) {
     ...observationAltitude(row),
     // A virtual aid to navigation: a mark broadcast with nothing there.
     virtual: row.virtual === true,
+    // A Message 9 SAR aircraft report, independent of whether altitude is available.
+    ...(row.sarAircraft === true && { sarAircraft: true }),
   };
 }
 

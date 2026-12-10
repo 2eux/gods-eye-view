@@ -17,7 +17,7 @@ import {
   loadFleetModelSet,
 } from '../../data/fleetModels.js';
 import { aircraftLayerPartState } from '../../data/modelPartDrivers.js';
-import { KNOT_MPS } from '../../data/units.js';
+import { FOOT_M, KNOT_MPS } from '../../data/units.js';
 import {
   FLEET_DR_INTERVAL_MS,
   MODEL_ADD_M,
@@ -33,6 +33,13 @@ import {
 } from '../../data/aircraftModelLighting.js';
 
 const WHITE = Object.freeze([1, 1, 1, 1]);
+
+/** The feed's feet per minute in metres per second; null without a rate. */
+export function verticalRateMps(record) {
+  return Number.isFinite(record.verticalRateFpm)
+    ? (record.verticalRateFpm * FOOT_M) / 60
+    : null;
+}
 
 /** Whether `point` is inside the eye's view cone (`pose`), a metre's slack. */
 function inView(pose, point) {
@@ -198,11 +205,8 @@ export function createLocalAdsbModels({
       onGround: marker.onGround === true,
       heightAboveGroundM: null,
       altitudeM:
-        finite(record.altitudeFt) === null ? null : record.altitudeFt * 0.3048,
-      verticalRateMps:
-        finite(record.verticalRateFpm) === null
-          ? null
-          : (record.verticalRateFpm * 0.3048) / 60,
+        finite(record.altitudeFt) === null ? null : record.altitudeFt * FOOT_M,
+      verticalRateMps: verticalRateMps(record),
       speedMps,
     });
   }

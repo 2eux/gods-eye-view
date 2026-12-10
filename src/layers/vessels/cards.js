@@ -4,37 +4,37 @@ import {
   displayVesselType,
   normalizeVesselType,
 } from '../../data/vesselLabels.js';
-import {
-  nonVesselKind,
-  normalizeMmsi,
-  typeTextFitsMark,
-} from '../../data/vesselTypes.js';
-import { formatNumber, msg, t } from '../../i18n/index.js';
+import { nonVesselKind, typeTextFitsMark } from '../../data/vesselTypes.js';
+import { formatNumber, t } from '../../i18n/index.js';
 import { roundHeadingDegrees } from '../../data/headingDegrees.js';
+import { markLabel, vesselFacts } from '../../data/vesselFacts.js';
 
-/** A card's word for a record that is not a vessel and names no type. */
-const MARK_WORDS = Object.freeze({
-  aid: msg('AID TO NAVIGATION'),
-  station: msg('COAST STATION'),
-  platform: msg('PLATFORM'),
-  aircraft: msg('SAR AIRCRAFT'),
-  beacon: msg('DISTRESS BEACON'),
-});
+/**
+ * Whether a vessel has a name of its own: not the placeholder, nor the MMSI
+ * or id a source names it by when it has none.
+ */
+export function hasRealName(record) {
+  const name = String(record.name || '').trim();
+  return (
+    Boolean(name) &&
+    name !== 'VESSEL' &&
+    name !== record.mmsi &&
+    name !== record.id
+  );
+}
 
-/** The device a distress beacon's MMSI prefix names (ITU-R M.585). */
-const BEACON_DEVICES = Object.freeze({
-  970: 'AIS-SART',
-  972: 'MOB',
-  974: 'EPIRB',
-});
+/** The vessel id an overlay entry id names (see vesselOverlayEntryId), '' for another. */
+export function vesselIdFromEntry(entryId) {
+  const text = String(entryId || '');
+  return text.startsWith('vessel:') ? text.slice('vessel:'.length) : '';
+}
 
-export function createCards({
-  vesselState,
-  services,
-  parts: components,
-  layer,
-  options,
-}) {
+export function createCards({ services, parts: components }) {
+  /** A map callout points along the heading when known, else the course over ground. */
+  function calloutDirection(record) {
+    return roundHeadingDegrees(record.heading ?? record.course);
+  }
+
   function updateSelectedVesselHud(record) {
     // Pinned vessels missing from recent refreshes get a stale marker
     const stale = (record.missedRefreshes || 0) > 0;
@@ -47,7 +47,7 @@ export function createCards({
     const kind = own
       ? trimHudValue(own, 24)
       : mark
-        ? markWord(record, mark)
+        ? markLabel({ mark, mmsi: record.mmsi }, t)
         : '';
     services.readouts?.presentSelectedVessel({
       text: [
@@ -57,9 +57,9 @@ export function createCards({
           : t('{type}  SPD: {speed}  HDG: {heading}', {
               type: kind || trimHudValue(record.type || t('VESSEL'), 24),
               speed: formatSpeed(record.speed),
-              heading: formatHeading(record.heading ?? record.course),
+              heading: formatHeading(calloutDirection(record)),
             }),
-        `MMSI: ${record.mmsi || '--'}  ${formatPositionTime(record)}${stale ? `  · ${t('STALE')}` : ''}`,
+        `MMSI: ${record.mmsi || '--'}  ${formatPositionTime(vesselFacts(record).positionTime)}${stale ? `  · ${t('STALE')}` : ''}`,
       ].join('\n'),
     });
   }
@@ -93,15 +93,14 @@ export function createCards({
     // destination is named by its kind; an aid keeps a bare card, as a
     // harbour holds many.
     const type =
-      vesselTypeShort(record) ||
-      (mark && mark !== 'aid' ? markWord(record, mark) : '');
+      vesselTypeShort(record, mark) ||
+      (mark && mark !== 'aid' ? markLabel({ mark, mmsi: record.mmsi }, t) : '');
     if (type) parts.push(type);
     if (record.virtual === true) parts.push(t('VIRTUAL'));
     if (!fixed && record.speed !== null && record.speed !== undefined)
       parts.push(formatSpeed(record.speed));
-    const direction = record.heading ?? record.course;
-    if (!fixed && Number.isFinite(direction))
-      parts.push(`${roundHeadingDegrees(direction)}°`);
+    const direction = calloutDirection(record);
+    if (!fixed && direction !== null) parts.push(`${direction}°`);
     return {
       id: vesselOverlayEntryId(record),
       actionable: Boolean(record?.id),
@@ -126,25 +125,27 @@ export function createCards({
    */
 
   function buildSelectedVesselCard(record) {
-    const mark = nonVesselKind(record);
-    const direction = record.heading ?? record.course;
+    const facts = vesselFacts(record);
+    const { mark } = facts;
     const details = [
       isFixed(mark)
-        ? aidKind(vesselTypeShort(record) || markWord(record, mark), record)
+        ? aidKind(
+            vesselTypeShort(record, mark) ||
+              markLabel({ mark, mmsi: record.mmsi }, t),
+            record,
+          )
         : [
-            vesselTypeShort(record) ||
-              (mark ? markWord(record, mark) : t('VESSEL')),
-            formatSpeed(record.speed),
-            Number.isFinite(direction)
-              ? `${roundHeadingDegrees(direction)}°`
-              : '--°',
+            vesselTypeShort(record, mark) ||
+              (mark ? markLabel({ mark, mmsi: record.mmsi }, t) : t('VESSEL')),
+            formatSpeed(facts.speedKn),
+            `${calloutDirection(record) ?? '--'}°`,
           ].join(' · '),
     ];
-    const destination = String(record.destination || '').trim();
-    if (destination) details.push(`→ ${trimHudValue(destination, 24)}`);
+    if (facts.destination)
+      details.push(`→ ${trimHudValue(facts.destination, 24)}`);
     const stale = (record.missedRefreshes || 0) > 0;
     details.push(
-      `MMSI ${record.mmsi || '--'} · ${formatPositionTime(record)}${stale ? ` · ${t('STALE')}` : ''}`,
+      `MMSI ${facts.mmsi || '--'} · ${formatPositionTime(facts.positionTime)}${stale ? ` · ${t('STALE')}` : ''}`,
     );
     return {
       id: vesselOverlayEntryId(record),
@@ -169,19 +170,6 @@ export function createCards({
 
   function isFixed(mark) {
     return mark !== null && mark !== 'aircraft';
-  }
-
-  /**
-   * The word for a record that is not a vessel when its type names nothing:
-   * its kind ("COAST STATION"), and a distress beacon's device by its MMSI.
-   */
-
-  function markWord(record, mark) {
-    const word = t(MARK_WORDS[mark] ?? MARK_WORDS.aid);
-    const device =
-      mark === 'beacon' &&
-      BEACON_DEVICES[normalizeMmsi(record.mmsi).slice(0, 3)];
-    return device ? `${word} · ${device}` : word;
   }
 
   /** A non-vessel's own type text when it says what it is, else ''. */
@@ -225,8 +213,7 @@ export function createCards({
    * another kind says nothing, so it shows nothing.
    */
 
-  function vesselTypeShort(record) {
-    const mark = nonVesselKind(record);
+  function vesselTypeShort(record, mark) {
     if (mark) {
       const own = markTypeText(record, mark);
       return own ? trimHudValue(own.toUpperCase(), 26) : '';
@@ -259,10 +246,7 @@ export function createCards({
   }
 
   function displayVesselName(record) {
-    const name = String(record.name || '').trim();
-    // A source may name a vessel by its id when it has no name.
-    if (name && name !== 'VESSEL' && name !== record.mmsi && name !== record.id)
-      return name;
+    if (hasRealName(record)) return String(record.name).trim();
     return record.mmsi ? `MMSI ${record.mmsi}` : t('VESSEL');
   }
 
@@ -285,24 +269,16 @@ export function createCards({
     });
   }
 
-  function formatPositionTime(record) {
-    if (!record.lastPositionUtc) return t('POS: LIVE');
-    const date = new Date(record.lastPositionUtc);
-    if (Number.isNaN(date.getTime())) return t('POS: LIVE');
-    return t('POS: {time}Z', { time: date.toISOString().slice(11, 19) });
+  function formatPositionTime(time) {
+    return time ? t('POS: {time}Z', { time }) : t('POS: LIVE');
   }
   return {
     updateSelectedVesselHud,
     resetSelectedVesselHud,
-    trimHudValue,
     buildVesselCard,
     buildSelectedVesselCard,
     vesselOverlayEntryId,
-    vesselTypeShort,
     cardScreenSeparated,
     displayVesselName,
-    formatSpeed,
-    formatHeading,
-    formatPositionTime,
   };
 }

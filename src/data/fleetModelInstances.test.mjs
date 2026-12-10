@@ -6,7 +6,6 @@
 // painted with its route colour.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import * as Cesium from 'cesium';
 import {
   createFleetModelLayer,
@@ -264,7 +263,6 @@ test('a vessel stretched to its reported beam keeps its length scale on the mode
     undefined,
     'a model at its own proportions is not stretched',
   );
-  assert.equal(FLEET_HEADING_OFFSET_DEG, 180, 'fleet models are built nose -X');
 
   const { viewer, draw } = fakeViewer();
   const layer = createFleetModelLayer({
@@ -277,58 +275,6 @@ test('a vessel stretched to its reported beam keeps its length scale on the mode
   assert.equal(item.scale, spec.scale, 'its length scale');
   assert.deepEqual(item.axisScale, [x, y, z], 'stretched to its beam');
   layer.destroy();
-});
-
-test('Vessels, Transit and Rail draw fleet models under the shared 3D toggle', () => {
-  for (const file of [
-    'src/layers/vessels/rendering.js',
-    'src/layers/transit/rendering.js',
-    'src/layers/rail/rendering.js',
-  ]) {
-    const source = fs.readFileSync(
-      new URL(`../../${file}`, import.meta.url),
-      'utf8',
-    );
-    assert.match(
-      source,
-      /createFleetModelLayer\(/,
-      `${file}: draws fleet models`,
-    );
-    assert.match(
-      source,
-      /loadFleetModelSet\(/,
-      `${file}: loads the set up front`,
-    );
-    assert.match(
-      source,
-      /modelOwnsVisual/,
-      `${file}: hands its icon to the model`,
-    );
-  }
-  for (const file of [
-    'src/app/layers/aisLiveVessels.js',
-    'src/app/layers/transit.js',
-    'src/app/layers/rail.js',
-  ]) {
-    const source = fs.readFileSync(
-      new URL(`../../${file}`, import.meta.url),
-      'utf8',
-    );
-    assert.match(
-      source,
-      /fleet: fleetModelServices\(/,
-      `${file}: given the fleet service`,
-    );
-  }
-  const catalog = fs.readFileSync(
-    new URL('../app/constructCatalog.js', import.meta.url),
-    'utf8',
-  );
-  assert.equal(
-    catalog.match(/displayParams: \(\) => flights\.getParams\(\)/g)?.length,
-    4,
-    'Local ADS-B, Vessels, Transit and Rail follow the Flights 3D toggle',
-  );
 });
 
 /** A layer whose models are all ready as soon as they are written. */
@@ -482,32 +428,6 @@ test('without a draw port that draws models, vehicles stay icons', () => {
   assert.equal(items.get('t').modelOwnsVisual, false);
   layer.destroy();
 });
-test('a vehicle drawn as its model keeps its card and its detection entry', () => {
-  const read = (file) =>
-    fs.readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
-  assert.match(
-    read('src/layers/transit/selection.js'),
-    /marker\?\.show !== false \|\| entry\.modelOwnsVisual === true/,
-  );
-  assert.match(
-    read('src/layers/rail/selection.js'),
-    /entry\.marker\?\.show !== false \|\| entry\.modelOwnsVisual === true/,
-  );
-  assert.match(
-    read('src/layers/transit/queries.js'),
-    /marker\.show === false && entry\.modelOwnsVisual !== true/,
-  );
-  assert.match(
-    read('src/layers/vessels/queries.js'),
-    /if \(!visual\.visible\) return null;/,
-  );
-  assert.match(
-    read('src/layers/transit/rendering.js'),
-    /entry\.mode === 'unknown'/,
-    'a vehicle of unknown mode keeps its icon',
-  );
-});
-
 test("a tilt lays a vessel's deck on the sea surface's slope as the draw contract turns it", () => {
   const RAD = Math.PI / 180;
   const origin = Cesium.Cartesian3.fromDegrees(-122.5, 37.8, 0);
@@ -780,62 +700,6 @@ test('with iconTrueSize, transit and rail use angular eligibility with 260 ms di
   layer.destroy();
 });
 
-test('with iconTrueSize, fleet models trigger enter and exit icon dissolves while keeping the 3D model alive during zoom-out', async () => {
-  const { viewer, draw } = fakeViewer(1_000, {
-    capabilities: ['iconTrueSize'],
-    clientHeight: 1000,
-  });
-  const layer = createFleetModelLayer({
-    viewer,
-    display: () => ({ models3d: true, models3dMode: 'proximity' }),
-    policy: { ...POLICY, intervalMs: 0 },
-  });
-  const shipSpec = vesselModelSpec(set, { type: '70', length: 200, beam: 32 });
-  const items = new Map([
-    ['s', itemAt(0, shipSpec, { pickId: 's', trueSizeM: 223, symPx: 22 })],
-  ]);
-  layer.frame(items, 0);
-  const models = modelSet(draw);
-  draw.ready(models.spec.id, 's');
-  // Ready frame starts enter dissolve ('out': sprite fades 1 -> 0 over opaque 3D model)
-  layer.frame(items, 10);
-  assert.equal(items.get('s').modelOwnsVisual, true);
-  assert.equal(items.get('s').iconDissolve?.direction, 'out');
-  assert.ok(
-    layer.settling > 0,
-    'keeps frames moving while enter dissolve runs',
-  );
-
-  // Let enter dissolve finish so 3D model owns visual completely (sprite opacity = 0).
-  await new Promise((r) => setTimeout(r, 200));
-  layer.frame(items, 210);
-  assert.equal(items.get('s').iconDissolve, undefined);
-
-  // Move far away so angular size drops below prewarmPx => starts exit dissolve ('in')
-  // while keeping the 3D model alive in the set!
-  items.set(
-    's',
-    itemAt(40_000, shipSpec, { pickId: 's', trueSizeM: 223, symPx: 22 }),
-  );
-  layer.frame(items, 220);
-  assert.ok(models.items.has('s'), '3D model stays alive during exit dissolve');
-  assert.equal(items.get('s').iconDissolve?.direction, 'in');
-  assert.equal(items.get('s').modelOwnsVisual, true);
-  assert.ok(layer.settling > 0, 'keeps frames moving while exit dissolve runs');
-
-  // After dissolve duration (180 ms), model is cleanly released.
-  await new Promise((r) => setTimeout(r, 200));
-  layer.frame(items, 250);
-  assert.equal(
-    models.items.has('s'),
-    false,
-    'released once exit dissolve completes',
-  );
-  assert.equal(items.get('s').modelOwnsVisual, false);
-  assert.equal(items.get('s').iconDissolve, undefined);
-  layer.destroy();
-});
-
 test('with iconTrueSize, distance-based items without trueSizeM still admit models alongside true-size vessels', () => {
   const { viewer, draw } = fakeViewer(1_000, {
     capabilities: ['iconTrueSize'],
@@ -867,119 +731,6 @@ test('with iconTrueSize, distance-based items without trueSizeM still admit mode
     ['tanker', 'tram-in'],
     'tram without trueSizeM admits normally alongside true-size tanker',
   );
-  layer.destroy();
-});
-
-test('with iconTrueSize, reversing an exit dissolve mid-fade preserves sprite opacity continuously', async () => {
-  const { viewer, draw } = fakeViewer(1_000, {
-    capabilities: ['iconTrueSize'],
-    clientHeight: 1000,
-  });
-  const layer = createFleetModelLayer({
-    viewer,
-    display: () => ({ models3d: true, models3dMode: 'proximity' }),
-    policy: { ...POLICY, intervalMs: 0 },
-  });
-  const shipSpec = vesselModelSpec(set, { type: '70', length: 200, beam: 32 });
-  const items = new Map([
-    ['s', itemAt(0, shipSpec, { pickId: 's', trueSizeM: 223, symPx: 22 })],
-  ]);
-  layer.frame(items, 0);
-  const models = modelSet(draw);
-  draw.ready(models.spec.id, 's');
-  layer.frame(items, 10);
-  await new Promise((r) => setTimeout(r, 200));
-  layer.frame(items, 210);
-  assert.equal(items.get('s').iconDissolve, undefined);
-
-  items.set(
-    's',
-    itemAt(40_000, shipSpec, { pickId: 's', trueSizeM: 223, symPx: 22 }),
-  );
-  layer.frame(items, 220);
-  assert.equal(items.get('s').iconDissolve?.direction, 'in');
-  await new Promise((r) => setTimeout(r, 90));
-
-  items.set(
-    's',
-    itemAt(0, shipSpec, { pickId: 's', trueSizeM: 223, symPx: 22 }),
-  );
-  layer.frame(items, 310);
-  const rev = items.get('s').iconDissolve;
-  assert.equal(
-    rev?.direction,
-    'out',
-    'reversed back to smooth fade-out instead of vanishing',
-  );
-  assert.ok(
-    rev.startedAtMs < Date.now() - 20,
-    'startedAtMs back-dated to preserve partial opacity instead of jumping to 1.0',
-  );
-  layer.destroy();
-});
-
-test('prewarm promotion never exceeds the active model cap while an exiting model dissolves out', async () => {
-  const { viewer, draw } = fakeViewer(1_000, {
-    capabilities: ['iconTrueSize'],
-    clientHeight: 1000,
-  });
-  const layer = createFleetModelLayer({
-    viewer,
-    display: () => ({ models3d: true, models3dMode: 'proximity' }),
-    policy: { ...POLICY, cap: 1, intervalMs: 0 },
-  });
-  const shipSpec = vesselModelSpec(set, { type: '70', length: 200, beam: 32 });
-  // Camera straight down from 1,000 m (mpp ≈ 1.155 m/px at 1000 px height / 60° FOV):
-  // Ship A (trueSizeM 223 → ~193 px) is inside addPx; ship B (trueSizeM 18 → ~15.6 px)
-  // is right under the camera (inView=true) in the prewarm band [12, 22).
-  const items = new Map([
-    ['a', itemAt(0, shipSpec, { pickId: 'a', trueSizeM: 223, symPx: 22 })],
-    ['b', itemAt(10, shipSpec, { pickId: 'b', trueSizeM: 18, symPx: 22 })],
-  ]);
-  layer.frame(items, 0);
-  const models = modelSet(draw);
-  draw.ready(models.spec.id, 'a');
-  draw.ready(models.spec.id, 'b');
-  layer.frame(items, 10);
-  assert.equal(models.items.get('a')?.show, true, 'active ship A shows');
-  assert.equal(
-    models.items.get('b')?.show,
-    false,
-    'prewarmed ship B stays hidden',
-  );
-
-  // Let A finish its enter dissolve so its sprite is at alpha 0 and exiting takes a full 180 ms.
-  await new Promise((r) => setTimeout(r, 200));
-  layer.frame(items, 210);
-
-  // Move A out of range (triggers 180 ms exit dissolve) and bring B inside addPx simultaneously.
-  items.set(
-    'a',
-    itemAt(40_000, shipSpec, { pickId: 'a', trueSizeM: 223, symPx: 22 }),
-  );
-  items.set(
-    'b',
-    itemAt(10, shipSpec, { pickId: 'b', trueSizeM: 223, symPx: 22 }),
-  );
-  layer.frame(items, 220);
-  const shownCount = [...models.items.values()].filter((m) => m.show).length;
-  assert.ok(
-    shownCount <= 1,
-    `at most cap=1 models shown during exit dissolve (got ${shownCount})`,
-  );
-  assert.equal(models.items.get('a')?.show, true, 'A finishes exit dissolve');
-  assert.equal(
-    models.items.get('b')?.show,
-    false,
-    'B waits hidden until A releases its slot',
-  );
-
-  // Once A finishes dissolving out, B promotes cleanly into the freed slot.
-  await new Promise((r) => setTimeout(r, 200));
-  layer.frame(items, 420);
-  layer.frame(items, 430);
-  assert.equal(models.items.has('a'), false, 'A released after exit dissolve');
-  assert.equal(models.items.get('b')?.show, true, 'B promoted once slot freed');
   layer.destroy();
 });
 

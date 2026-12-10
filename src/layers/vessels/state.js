@@ -3,6 +3,7 @@ import { VesselRecords } from './records.js';
 import { DEFAULT_AIS_RUNTIME, followsClock } from './policy.js';
 import { worldTimeFor } from '../../time/worldClock.js';
 import { DEFAULT_VESSEL_CATEGORY_VISIBILITY } from '../../data/vesselTypes.js';
+import { createAircraftOverlapThinner } from '../../data/aircraftThinning.js';
 
 export function createVesselState({ source, services }) {
   const {
@@ -69,6 +70,12 @@ export function createVesselState({ source, services }) {
   // The ship whose icon is hidden under the bridge camera (cockpit subject).
   vesselState._iconHiddenId = null;
 
+  /** Zero-allocation screen-space overlap thinner (HAL-1237). */
+  vesselState._thinner = createAircraftOverlapThinner();
+  vesselState._thinHigh = false;
+  vesselState._thinningHashes = new Map();
+  vesselState._spotlightUnsub = null;
+
   vesselState.state = {
     feed: createVesselFeed(),
     records: new VesselRecords({ now: () => vesselState.recordsNow() }),
@@ -84,8 +91,6 @@ export function createVesselState({ source, services }) {
     keydownHandler: null,
     /** Follow-change listener disposer. */
     trackedEntityRemover: null,
-    /** Test-only key target for enable-time interaction installation. */
-    interactionKeyTarget: null,
     preRenderRemover: null,
     /** Pending timer that renders one frame after a cadence-skipped pass. */
     trailingVisibilityTimer: null,
@@ -114,8 +119,6 @@ export function createVesselState({ source, services }) {
     trailHeadOff: null,
     /** @type {string|null} Id of the vessel that owns the active selected-vessel trail. */
     trailId: null,
-    /** @type {number} Monotonic token — invalidates in-flight backfill responses */
-    trailBackfillToken: 0,
     trailAbort: null,
   };
   return vesselState;

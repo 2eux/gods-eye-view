@@ -27,13 +27,13 @@ function placementFix(record) {
  */
 export function createVesselSnapshotRenderer({
   state,
-  placement = null,
-  records,
+  placement,
   rendering,
   tracking,
   selection,
   cards,
-  followsClock = () => false,
+  photos,
+  followsClock,
 }) {
   /**
    * `replace`: the rows are the world at another time (see VesselRecords).
@@ -55,7 +55,7 @@ export function createVesselSnapshotRenderer({
             if (record.id) placement.observe(record.id, placementFix(record));
           }
         : () => {};
-    records.reconcile(
+    state.records.reconcile(
       rows,
       {
         complete,
@@ -79,6 +79,7 @@ export function createVesselSnapshotRenderer({
           if (record.id === state.trailId)
             tracking.appendSelectedVesselTrailFix(record);
           if (selected) {
+            photos?.requestVesselPhoto(record);
             cards.updateSelectedVesselHud(record);
             selection.registerSelectedContext(record);
           }

@@ -3,7 +3,9 @@
  * @description The images icon sets draw, packed into one canvas. A layer asks for a
  * slot by image URL and raster size and gets a number at once; the image loads and is
  * packed later, and until then its slot is empty and rows using it draw nothing (as a
- * Cesium billboard waits for its image).
+ * Cesium billboard waits for its image). A GPU icon row that already draws a packed
+ * image keeps it until the one it was given next is packed (`gpuIcons`), so a marker
+ * changing image never blanks while the new one decodes.
  *
  * The renderer uploads {@link iconAtlas}.canvas whenever `version` changes and reads
  * each slot's texture rectangle from `rects`.
@@ -42,7 +44,7 @@ export const MAX_ICON_SLOTS = 176;
 export const MIN_ICON_SLOTS = 64;
 /**
  * Vertex uniform vectors the icon shader keeps for everything else: its own
- * and the renderer's (about 45, the view sheet's layout among them), with
+ * and the renderer's (about 56, the two view sheets' layouts among them), with
  * room for drivers that keep constants in uniforms.
  */
 const OTHER_VERTEX_UNIFORMS = 80;

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLifecycle } from './lifecycle.js';
+import { createControls } from './controls.js';
 import { createSelection } from './selection.js';
 import { ownsCctvPick } from './pickIds.js';
 import { GIZMO_ID_PREFIX } from '../../data/cctvGizmo.js';
@@ -150,6 +151,7 @@ test("a click on a mission label over a camera's card never turns that camera on
       },
       ground: {
         resolveGroundPriors: async () => [],
+        shippedGroundPrior: () => null,
         currentSurfaceRegime: () => null,
       },
       rendering: inert({ refreshHorizonCulling: () => false }),
@@ -233,6 +235,7 @@ test('the card painted on top takes world clicks, whatever is drawn under it', a
     },
     ground: {
       resolveGroundPriors: async () => [],
+      shippedGroundPrior: () => null,
       currentSurfaceRegime: () => 'terrain-globe',
     },
     cards: { teardownAmbientCards: noop },
@@ -387,4 +390,359 @@ test('the card painted on top takes world clicks, whatever is drawn under it', a
   // A camera icon under another layer's card is that card's click.
   click({ set: 'cctv:fixture', id: 'cam-1' }, [foreignCard, ownCard], []);
   click({ set: 'cctv:fixture', id: 'cam-1' }, [], ['cam-1']);
+});
+
+test('moveStart immediately releases a hover-pinned camera card so it cannot ride up into high altitude', () => {
+  const { viewer, camera } = viewerWithCamera();
+  let hoverCleared = 0;
+  let ambientPushed = 0;
+  const state = {
+    _viewer: viewer,
+    _enabled: true,
+    _hoverCardId: 'cam-ruoholahti',
+  };
+  const lifecycle = createLifecycle({
+    state,
+    services: {
+      sprites: {},
+      activation: {},
+      picking: {},
+      focus: {},
+      render: {},
+    },
+    parts: {
+      rendering: { refreshHorizonCulling: () => false },
+      geometryQueue: { enqueueViewGeometry() {} },
+      hover: {
+        clearHoverCard() {
+          hoverCleared++;
+          state._hoverCardId = null;
+        },
+      },
+      cards: {
+        refreshAmbientCards() {},
+        pushAmbientCardEntries() {
+          ambientPushed++;
+        },
+      },
+      presentation: { notifyListeners() {} },
+      navigation: { reopenNearestCamera() {} },
+    },
+  });
+  lifecycle.attachViewListeners();
+  camera.emit('moveStart');
+  assert.equal(hoverCleared, 1);
+  assert.equal(ambientPushed, 1);
+  assert.equal(state._hoverCardId, null);
+  lifecycle.detachViewListeners();
+});
+
+test('getDetectableObjects gates auto-seeded active cameras at orbital/regional zoom and compacts agency codes', () => {
+  let heightM = 2_800_000;
+  const viewer = {};
+  bindRenderer(viewer, {
+    camera: {
+      pose: () => ({ height: heightM }),
+    },
+  });
+  const records = [
+    {
+      camera: { id: 'CA-caltrans-d6-d6-88' },
+      position: { x: 1, y: 2, z: 3 },
+    },
+    {
+      camera: { id: 'CA-caltrans-d4-d4-808' },
+      position: { x: 4, y: 5, z: 6 },
+    },
+  ];
+  const state = {
+    _viewer: viewer,
+    _enabled: true,
+    _cameraMoving: false,
+    _activeCameraId: 'CA-caltrans-d6-d6-88',
+    _activeCameraCardEnabled: false,
+    _showProjection: false,
+    _viewRecords: records,
+  };
+  const controls = createControls({
+    state,
+    services: {
+      render: { holdContinuousRender() {}, releaseContinuousRender() {} },
+      activation: { CCTV_ACTIVATION_RESULT: {} },
+    },
+    parts: { navigation: { canStepNearby: () => false } },
+    source: {},
+    presentation: {
+      detectMaxAltitudeM: 8_000,
+      detectMaxCount: 8,
+      compactDetectIds: true,
+    },
+  });
+
+  // 2.8 Mm orbit & 22 km regional: auto-seeded active camera emits ZERO stray pills.
+  assert.deepEqual(controls.methods.getDetectableObjects(), []);
+  heightM = 22_000;
+  assert.deepEqual(controls.methods.getDetectableObjects(), []);
+
+  // 3.2 km street zoom: steady even while camera is moving, with clean compact IDs.
+  heightM = 3_200;
+  state._cameraMoving = true;
+  const street = controls.methods.getDetectableObjects();
+  assert.deepEqual(
+    street.map((item) => item.id),
+    ['CAM-D6-88', 'CAM-D4-808'],
+  );
+
+  // Explicitly user-opened active camera shows at 22 km, still suppressed at 2.8 Mm orbit.
+  state._activeCameraCardEnabled = true;
+  heightM = 22_000;
+  assert.deepEqual(
+    controls.methods.getDetectableObjects().map((item) => item.id),
+    ['CAM-D6-88'],
+  );
+  heightM = 2_800_000;
+  assert.deepEqual(controls.methods.getDetectableObjects(), []);
+
+  // While the active camera's monitor plane shows its title card, its CAM
+  // tag keeps its bracket and drops its label: one name on the video, not
+  // two. Every other camera keeps its label, and so does the active one
+  // once the plane's title is gone.
+  heightM = 3_200;
+  const labels = () =>
+    controls.methods
+      .getDetectableObjects()
+      .map((item) => [item.id, item.skipLabel]);
+  assert.deepEqual(labels(), [
+    ['CAM-D6-88', false],
+    ['CAM-D4-808', false],
+  ]);
+  state._projectionOverlayOwnerId = 'CA-caltrans-d6-d6-88';
+  assert.deepEqual(labels(), [
+    ['CAM-D6-88', true],
+    ['CAM-D4-808', false],
+  ]);
+  state._activeCameraId = 'CA-caltrans-d4-d4-808';
+  assert.deepEqual(
+    labels().sort(),
+    [
+      ['CAM-D4-808', false],
+      ['CAM-D6-88', false],
+    ],
+    'a title left over from another camera hides no label',
+  );
+});
+
+test('disable() hides previous view icons so re-enabling at continental height never leaks stale street sprites', async (t) => {
+  const prevDocument = globalThis.document;
+  const prevImage = globalThis.Image;
+  globalThis.Image = class {
+    removeAttribute() {}
+  };
+  globalThis.document = {
+    hidden: false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        fillStyle: '',
+        strokeStyle: '',
+        font: '',
+        strokeRect: () => {},
+        fillRect: () => {},
+        clearRect: () => {},
+        drawImage: () => {},
+        fillText: () => {},
+        beginPath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        stroke: () => {},
+        createLinearGradient: () => ({ addColorStop: () => {} }),
+      }),
+    }),
+  };
+  t.after(() => {
+    globalThis.document = prevDocument;
+    globalThis.Image = prevImage;
+  });
+  const { createCctvLayer } = await import('./index.js');
+  const { fakeDrawPort } = await import('../../testSupport/fakeDrawPort.mjs');
+  const { fromDegrees } = await import('../../geo/ellipsoid.js');
+  const fake = fakeDrawPort();
+  let eyeHeightM = 8_000;
+  let eyeLon = -117.16;
+  let eyeLat = 32.72;
+  const pose = () => {
+    const position = fromDegrees(eyeLon, eyeLat, eyeHeightM);
+    const len = Math.hypot(position.x, position.y, position.z) || 1;
+    const direction = {
+      x: -position.x / len,
+      y: -position.y / len,
+      z: -position.z / len,
+    };
+    const lonRad = (eyeLon * Math.PI) / 180;
+    const right = { x: -Math.sin(lonRad), y: Math.cos(lonRad), z: 0 };
+    const up = {
+      x: right.y * direction.z - right.z * direction.y,
+      y: right.z * direction.x - right.x * direction.z,
+      z: right.x * direction.y - right.y * direction.x,
+    };
+    return {
+      position,
+      direction,
+      up,
+      right,
+      height: eyeHeightM,
+      pitch: (-35 * Math.PI) / 180,
+      fovy: Math.PI / 3,
+      aspectRatio: 16 / 9,
+    };
+  };
+  const viewer = {
+    isDestroyed: () => false,
+    canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720 },
+  };
+  bindRenderer(viewer, {
+    capabilities: new Set(['iconTrueSize']),
+    draw: fake,
+    camera: { pose, on: () => () => {}, flyToBounds: () => {} },
+    query: { project: () => ({ x: 640, y: 360 }), pick: () => null },
+    globe: {
+      isGlobeVisible: () => false,
+      isSettled: () => true,
+      surfaceVersion: () => 1,
+      on: () => () => {},
+    },
+    frame: { requestRender: () => {}, on: () => () => {} },
+    input: { on: () => () => {}, setCameraInputEnabled: () => {} },
+  });
+  const cameras = Array.from({ length: 12 }, (_, i) => ({
+    id: `sd-cam-${i}`,
+    name: `San Diego Cam ${i}`,
+    lat: 32.72 + i * 0.001,
+    lon: -117.16 - i * 0.001,
+    feedType: 'image',
+    feedKind: 'still',
+    groundHeights: { mount: 0 },
+  }));
+  const layer = createCctvLayer({
+    presentation: {
+      markerMode: 'glow',
+      atlas: { stems: true, streetBadges: true, accent: '#5cc8ff' },
+    },
+    source: {
+      getCatalog: async () => ({ sources: cameras }),
+      getHealth: async () => ({}),
+      getFrameUrl: () => '',
+      getMediaUrl: () => '',
+    },
+    services: {
+      overlays: {
+        clearOverlaySource: () => {},
+        hitTestWorldOverlay: () => null,
+        setOverlayEntries: () => {},
+        setOverlaySourceVisible: () => {},
+      },
+      render: {
+        holdContinuousRender: () => {},
+        releaseContinuousRender: () => {},
+        governorRequestRender: () => {},
+      },
+      activation: {
+        CCTV_ACTIVATION_RESULT: {
+          ACTIVATED: 'activated',
+          UNCHANGED: 'unchanged',
+          NOT_FOUND: 'not-found',
+        },
+        activateCctvCameraFromWorldClick: () => {},
+      },
+      picking: {
+        resolvePickId: () => null,
+        findPickOwner: () => null,
+        registerPickOwner: () => {},
+        unregisterPickOwner: () => {},
+        registerClickClaim: () => {},
+        unregisterClickClaim: () => {},
+        clickCard: () => null,
+        isOwnedByOtherLayer: () => false,
+        isUnderOtherCard: () => false,
+      },
+      focus: {
+        focusNowMs: () => 0,
+        getFocusTarget: () => null,
+        focusPassIsNeeded: () => false,
+        advanceSpriteFocus: () => ({
+          factor: 1,
+          active: false,
+          transitioning: false,
+        }),
+        focusAlphaNeedsWrite: () => false,
+        onFocusTargetAppear: () => () => {},
+      },
+      terrain: {
+        resolveEllipsoidalGround: () => 0,
+        geoidUndulationAt: () => 0,
+      },
+      mesh: {
+        sampleMeshFloor: () => null,
+        sampleMeshFloorCells: async () => new Map(),
+        cachedMeshFloor: () => null,
+        resetMeshFloorCache: () => {},
+      },
+      ground: {
+        resolveGroundPriors: async () => null,
+        resolveGroundFloorCells: async () => new Map(),
+        cachedGroundFloor: () => null,
+        floorAltitudeM: () => 0,
+        warmGroundFloor: async () => {},
+      },
+      credits: {
+        addDataCredit: () => {},
+        removeDataCredit: () => {},
+        syncLayerCredits: () => {},
+      },
+      locations: { CITY_POIS: {} },
+      context: {
+        selectEntityContext: () => {},
+        clearSelectedEntityContextForLayer: () => {},
+      },
+      sprites: { spriteDrawOrder: () => 0 },
+    },
+  });
+  layer.setParams({ showProjection: false });
+  await layer.init(viewer);
+  layer.enable(viewer);
+
+  const iconSet = [...fake.sets.values()].find((s) => s.kind === 'icons');
+  const shownStreet = [...iconSet.items.values()].filter(
+    (item) => item.show !== false,
+  );
+  assert.equal(shownStreet.length, 12, 'all 12 San Diego street cameras shown');
+
+  // Switch off, move to continental US framing (3,600 km), switch back on.
+  layer.disable(viewer);
+  eyeLon = -98;
+  eyeLat = 39;
+  eyeHeightM = 3_600_000;
+  layer.enable(viewer);
+
+  const shownContinental = [...iconSet.items.values()].filter(
+    (item) => item.show !== false,
+  );
+  const viewIds = new Set(layer._viewRecordIdsForTest());
+  assert.equal(
+    shownContinental.length,
+    viewIds.size,
+    'no icon outside the new shown set keeps show: true after disable -> enable',
+  );
+  for (const item of shownContinental) {
+    assert.ok(viewIds.has(item.id), `unexpected stale icon ${item.id}`);
+    assert.equal(
+      item.rotationMode,
+      undefined,
+      'continental band never draws stemmed axis-rotated sprites',
+    );
+  }
+  layer.destroy(viewer);
 });

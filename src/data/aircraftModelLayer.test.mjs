@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAircraftModels, paceSpanMs } from './aircraftModelLayer.js';
+import {
+  createAircraftModels,
+  paceSpanMs,
+  partsAltitudeM,
+} from './aircraftModelLayer.js';
 import { fakeDrawPort } from '../testSupport/fakeDrawPort.mjs';
 import { bindRenderer } from '../render/rendererOf.js';
 import { fromDegrees } from '../geo/ellipsoid.js';
@@ -29,7 +33,16 @@ const SPEC = {
  * models layer over a fake draw port whose fleet set can be told to fail a
  * write. The eye sits at `eyeM`, by default 1 km above them (`EYE_M`).
  */
-function fleetFixture(positions, { eyeM = EYE_M, trackedRegime = false } = {}) {
+function fleetFixture(
+  positions,
+  {
+    eyeM = EYE_M,
+    trackedRegime = false,
+    isTr3b = () => false,
+    policy = POLICY,
+    spec = SPEC,
+  } = {},
+) {
   const base = fakeDrawPort();
   const removes = [];
   let failNextUpsert = false;
@@ -148,7 +161,7 @@ function fleetFixture(positions, { eyeM = EYE_M, trackedRegime = false } = {}) {
   const models = createAircraftModels({
     state,
     services: {
-      aircraftPresentation: { isTr3b: () => false },
+      aircraftPresentation: { isTr3b },
       camera: { trackedModelScaleForPixelCap: ({ baseScale }) => baseScale },
       focus: { focusNowMs: () => now, getFocusTarget: () => null },
     },
@@ -156,8 +169,9 @@ function fleetFixture(positions, { eyeM = EYE_M, trackedRegime = false } = {}) {
     resolveAsset: (url) => url,
     logLabel: 'Test',
     setPrefix: 'flights',
-    policy: POLICY,
-    modelSpec: () => SPEC,
+    policy,
+    // A spec, or the spec of a contact's record.
+    modelSpec: typeof spec === 'function' ? spec : () => spec,
     modelColor: () => ({ red: 1, green: 1, blue: 1, alpha: 1 }),
   });
   models._createModelSets(viewer);
@@ -165,6 +179,7 @@ function fleetFixture(positions, { eyeM = EYE_M, trackedRegime = false } = {}) {
   return {
     models,
     state,
+    parts,
     draw: base,
     fleet: () => base.set(fleetId),
     fleetId,
@@ -425,6 +440,11 @@ test('aircraft draw as models only within 3 km of the camera, in either mode', (
     f.tick();
     assert.equal(f.shown.get('inside'), false, `${mode}: a model at 2.9 km`);
     assert.equal(f.fleet().items.get('inside').show, true);
+    assert.equal(
+      f.fleet().items.get('inside').environmentMap,
+      false,
+      `${mode}: no dynamic environment map`,
+    );
     assert.equal(f.shown.get('outside'), true, `${mode}: an icon at 3.1 km`);
     assert.equal(f.fleet().items.has('outside'), false);
   }
@@ -467,6 +487,107 @@ test('a camera high above the ground still models an aircraft within 3 km of it'
     POLICY.MODEL_ALT_CEIL_M,
     POLICY.MODEL_HIGHEST_CONTACT_M + POLICY.MODEL_KEEP_M,
   );
+});
+
+test('with 3D off every contact stays an icon; on again, it is modelled', () => {
+  for (const cockpit of [false, true]) {
+    const f = fleetFixture(new Map([['a1', north(1_000)]]));
+    // With no model drawn, the layer paces the loop by its icons' speed.
+    Object.assign(f.state._icons, { shown: () => true, expires: () => null });
+    f.state._cockpitContactMode = cockpit;
+    f.state._models3dEnabled = false;
+    f.tick();
+    f.tick();
+    assert.equal(f.fleet().items.has('a1'), false, `cockpit ${cockpit}`);
+    assert.equal(f.shown.get('a1'), true, `cockpit ${cockpit}: icon shown`);
+    f.state._models3dEnabled = true;
+    f.tick();
+    assert.equal(f.fleet().items.has('a1'), true, `cockpit ${cockpit}`);
+  }
+});
+
+test('a converted TR-3B stays an icon and leaves the model slot to an ordinary contact', () => {
+  const f = fleetFixture(
+    new Map([
+      ['conv', north(500)],
+      ['plain', north(1_000)],
+    ]),
+    { isTr3b: (id) => id === 'conv', policy: { ...POLICY, MODEL_MAX: 1 } },
+  );
+  f.tick();
+  f.draw.ready(f.fleetId, 'plain');
+  f.tick();
+  assert.equal(f.fleet().items.has('conv'), false);
+  assert.equal(f.shown.get('conv'), true);
+  assert.equal(f.fleet().items.get('plain')?.show, true);
+  assert.equal(f.shown.get('plain'), false);
+});
+
+test('Cockpit only ever lowers the model cap', () => {
+  const f = fleetFixture(new Map([['a1', north(1_000)]]));
+  const caps = [];
+  for (const mode of ['proximity', 'all']) {
+    f.state._models3dMode = mode;
+    for (const cockpit of [false, true]) {
+      f.state._cockpitContactMode = cockpit;
+      caps.push(f.models._modelCap());
+    }
+  }
+  assert.deepEqual(caps, [40, 40, POLICY.MODEL_MAX_ALL, 60]);
+});
+
+test('a contact model is drawn from its own bytes, its animation looping, and the icon hands over to it', () => {
+  const gltf = new Uint8Array([1, 2, 3]);
+  const f = fleetFixture(new Map([['s1', near(1)]]), {
+    spec: {
+      ...SPEC,
+      model: null,
+      url: 'contact-models/glider9.glb',
+      gltf,
+      animation: 'run',
+    },
+  });
+  f.tick();
+  const item = f.fleet().items.get('s1');
+  assert.equal(item.url, 'contact-models/glider9.glb');
+  assert.equal(item.gltf, gltf);
+  assert.equal(item.animation, 'run');
+  assert.equal(item.scale, 1);
+  f.draw.ready(f.fleetId, 's1');
+  f.tick();
+  assert.equal(f.shown.get('s1'), false);
+  // A fleet model plays no animation.
+  const g = fleetFixture(new Map([['a1', near(1)]]));
+  g.tick();
+  assert.equal('animation' in g.fleet().items.get('a1'), false);
+});
+
+test('a contact whose own model key changes, its type the same, is drawn with the new model', () => {
+  const own = (key, animation) => ({
+    ...SPEC,
+    model: null,
+    url: `contact-models/${key}.glb`,
+    gltf: new Uint8Array([key.length]),
+    animation,
+    key: `contact:${key}`,
+  });
+  const specs = { glider9: own('glider9', 'run'), kite2: own('kite2', 'fly') };
+  const f = fleetFixture(new Map([['s1', near(1)]]), {
+    spec: (meta) => specs[meta?.model] ?? SPEC,
+  });
+  f.state.records.data.set('s1', { klass: 'airliner', model: 'glider9' });
+  f.tick();
+  assert.equal(f.fleet().items.get('s1').url, 'contact-models/glider9.glb');
+  f.draw.ready(f.fleetId, 's1');
+  f.tick();
+  // The same type, another model of its own.
+  f.state.records.data.set('s1', { klass: 'airliner', model: 'kite2' });
+  f.models._syncModelToClass('s1');
+  f.tick();
+  const item = f.fleet().items.get('s1');
+  assert.equal(item.url, 'contact-models/kite2.glb');
+  assert.equal(item.animation, 'fly');
+  assert.equal(item.gltf, specs.kite2.gltf);
 });
 
 test('models are drawn at their true size, with no minimum pixel size', () => {
@@ -1055,4 +1176,24 @@ test('with iconTrueSize, selecting mid-dissolve, disabling 3D, and deselecting n
     undefined,
     'expired fade-out dissolve cleared so icon is visible, not alpha 0',
   );
+});
+
+test('a contact with no reported altitude poses its gear by the height it is drawn at', () => {
+  assert.equal(partsAltitudeM({ altitude: null, renderAltitudeM: 10_000 }), 10_000);
+  assert.equal(partsAltitudeM({ altitude: 3_000, renderAltitudeM: 10_000 }), 3_000);
+  assert.equal(partsAltitudeM({ altitude: null, renderAltitudeM: null }), null);
+});
+
+test('the pace draws as often as the fastest frames in view step: a rotor, or a contact’s own views', () => {
+  const f = fleetFixture(new Map([['a1', far(1)]]), { eyeM: 3_000_000 });
+  f.state._icons.shown = () => true;
+  f.state._icons.expires = () => -Infinity;
+  const nowMs = Date.now();
+  const still = f.models._paceHz(nowMs);
+  assert.ok(Number.isFinite(still) && still < 5, `still: ${still} Hz`);
+  f.parts.icons._rotorDrawnAtMs = () => nowMs;
+  f.parts.icons._rotorDrawnFps = () => 25;
+  assert.equal(f.models._paceHz(nowMs), 25);
+  // Long since a frame was drawn: the pace rests.
+  assert.equal(f.models._paceHz(nowMs + 5_000), still);
 });
